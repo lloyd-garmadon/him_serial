@@ -12,14 +12,9 @@
 *       Sven Himstedt
 *
 * LICENSE:
-*       This library is based on HardwareSeial as part of the arduino core sourcecode.
-*
-*       Copyright (c) 2006 Nicholas Zambetti.  All right reserved.
-*
-*       This library is free software; you can redistribute it and/or
-*       modify it under the terms of the GNU Lesser General Public
-*       License as published by the Free Software Foundation; either
-*       version 2.1 of the License, or (at your option) any later version.*       But give credit or you are an asshole.
+*       This library is free software.
+*       You can redistribute it and/or modify it.
+*       But give credit or you are an asshole.
 *
 * START DATE:
 *       2017/11/18
@@ -83,7 +78,7 @@ static int ringbuffer_get_safe(struct him_serial_ringbuffer * ringbuffer) {
     return ret;
 }
 
-static int ringbuffer_put(struct him_serial_ringbuffer * ringbuffer, char value) {
+static int ringbuffer_put(struct him_serial_ringbuffer * ringbuffer, uint8_t value) {
     int ret = -1;
 
     if (ringbuffer_free(ringbuffer) > 0) {
@@ -95,7 +90,7 @@ static int ringbuffer_put(struct him_serial_ringbuffer * ringbuffer, char value)
     return ret;
 }
 
-static int ringbuffer_put_safe(struct him_serial_ringbuffer * ringbuffer, char value) {
+static int ringbuffer_put_safe(struct him_serial_ringbuffer * ringbuffer, uint8_t value) {
     int ret = -1;
 
     if (ringbuffer_free(ringbuffer) > 0) {
@@ -114,13 +109,7 @@ static int ringbuffer_put_safe(struct him_serial_ringbuffer * ringbuffer, char v
 //
 // hardware register address
 //
-
-#if defined(UCSRA) 
-    #define HIM_SERIAL_REGS         UCSRA
-#elif defined(UCSR0A)
-    //#define HIM_SERIAL_REGS UCSR0A
-    #define HIM_SERIAL_REGS 0xc0
-#endif
+#define HIM_SERIAL_REGS 0xc0
 
 
 
@@ -132,16 +121,16 @@ HimSerial::HimSerial()
 {
     regs = (struct him_serial_reg_s *)HIM_SERIAL_REGS;
 
-    isr.rx_complete_func = NULL;
-    isr.rx_complete_data = NULL;
+    irq_callback.rx_func = NULL;
+    irq_callback.rx_data = NULL;
 
-    isr.data_empty_func  = NULL;
-    isr.data_empty_data  = NULL;
+    irq_callback.tx_func = NULL;
+    irq_callback.tx_data = NULL;
 
     initialized.serial   = false;
     initialized.tx       = false;
     initialized.rx       = false;
-    initialized.baud     = 0;
+    initialized.baudrate = 0;
     initialized.config   = 0;
 
 #if HIM_SERIAL_TX_ENABLE
@@ -171,24 +160,36 @@ HimSerial::~HimSerial()
 // general interrupt functions
 //
 
-void HimSerial::_isr_rx_complete() {
-    if (isr.rx_complete_func) isr.rx_complete_func(isr.rx_complete_data);
-    //regs->ucsra |= (1<<RXC0);
+void HimSerial::irq_rx_routine() {
+    uint8_t value;
+
+    value = regs->udr;
+
+    if (irq_callback.rx_func) {
+        irq_callback.rx_func(value, irq_callback.rx_data);
+    }
 }
 
-void HimSerial::_isr_data_empty() {
-    if (isr.data_empty_func)  isr.data_empty_func(isr.data_empty_data);
-    //regs->ucsra |= (1<<UDRE0);
+void HimSerial::irq_tx_routine() {
+    int value = -1;
+
+    if (irq_callback.tx_func) {
+        value = irq_callback.tx_func(irq_callback.tx_data);
+    }
+
+    if (value > 0) {
+        regs->udr = (uint8_t)value;
+    }
 }
 
 // assign the interrupt functions
 #if HIM_SERIAL_ENABLE
     #if defined(USART_RX_vect)
-        ISR(USART_RX_vect)   { HimSer._isr_rx_complete(); }
+        ISR(USART_RX_vect)   { HimSer.irq_rx_routine(); }
     #elif defined(USART_RXC_vect)
-        ISR(USART_RXC_vect)   { HimSer._isr_rx_complete(); }
+        ISR(USART_RXC_vect)   { HimSer.irq_rx_routine(); }
     #endif
-    ISR(USART_UDRE_vect) { HimSer._isr_data_empty(); }
+    ISR(USART_UDRE_vect) { HimSer.irq_tx_routine(); }
 #endif
 
 
@@ -197,43 +198,31 @@ void HimSerial::_isr_data_empty() {
 // HimSerial setup and start functions
 //
 
-int HimSerial::init(uint32_t baud, uint8_t config)
+int HimSerial::init(uint32_t baudrate, uint8_t config)
 {
     int res = -1;
 
     if (!initialized.serial) {
-        initialized.baud = baud;
-        initialized.config = config;
 
-        uint16_t baud_setting;
-        if (((F_CPU == 16000000UL) && (baud == 57600)) || (baud_setting >4095)) {
-            // hardcoded exception for 57600 for compatibility with the bootloader
-            // shipped with the Duemilanove and previous boards and the firmware
-            // on the 8U2 on the Uno and Mega 2560. Also, The baud_setting cannot
-            // be > 4095, so switch back to non-u2x mode if the baud rate is too
-            // low.
-            baud_setting = (F_CPU / 8 / baud - 1) / 2;
-            regs->ucsra = 0;
-        } else {
-            baud_setting = (F_CPU / 4 / baud - 1) / 2;
-            regs->ucsra = 1 << U2X0;
-        }
+        // FIXME - have a look at HardwareSerial.cpp
+        // hardcoded exception for 57600 for compatibility with the bootloader
+        // shipped with the Duemilanove and previous boards and the firmware
+        // on the 8U2 on the Uno and Mega 2560. Also, The baud_setting cannot
+        // be > 4095, so switch back to non-u2x mode if the baud rate is too
+        // low.
 
-        // assign the baud_setting, a.k.a. ubrr (USART Baud Rate Register)
-        regs->ubrr = baud_setting;
-
-#if defined(__AVR_ATmega8__)
-        // select UCSRC register (shared with UBRRH)
-        config |= 0x80; 
-#endif
+        regs->ucsra = 1 << U2X0;
+        regs->ubrr = (F_CPU / 4 / baudrate - 1) / 2;
         regs->ucsrc = config;
 
+        initialized.baudrate = baudrate;
+        initialized.config = config;
         initialized.serial = true;
         initialized.tx = false;
         initialized.rx = false;
 
         res = 0;
-    } else if (initialized.baud == baud && initialized.config == config) {
+    } else if (initialized.baudrate == baudrate && initialized.config == config) {
         initialized.tx = false;
         initialized.rx = false;
         res = 0;
@@ -254,16 +243,16 @@ int HimSerial::init(uint32_t baud, uint8_t config)
     return res;
 }
 
-int HimSerial::tx_begin(isr_func_t func, void * data)
+int HimSerial::tx_begin(irq_tx_func_t func, void * data)
 {
     if (!initialized.serial) {
         return -1;
     }
 
-    isr.data_empty_func = func;
-    isr.data_empty_data = data;
+    irq_callback.tx_func = func;
+    irq_callback.tx_data = data;
 
-    regs->ucsrb |= ((1 << TXEN0) | (1 << UDRIE0));
+    regs->ucsrb |= (1 << TXEN0);
 
     initialized.tx = true;
 
@@ -274,20 +263,37 @@ void HimSerial::tx_end()
 {
     regs->ucsrb &= ~((1 << TXEN0) | (1 << UDRIE0));
 
-    isr.data_empty_func = 0;
-    isr.data_empty_data = 0;
+    irq_callback.tx_func = 0;
+    irq_callback.tx_data = 0;
 
     initialized.tx = false;
 }
 
-int HimSerial::rx_begin(isr_func_t func, void * data)
+void HimSerial::tx_irq_enable()
+{
+    regs->ucsrb |= (1 << UDRIE0);
+}
+
+void HimSerial::tx_irq_disable()
+{
+    regs->ucsrb &= ~(1 << UDRIE0);
+}
+
+bool HimSerial::tx_irq_is_enabled()
+{
+    return !!(regs->ucsrb & (1 << UDRIE0));
+}
+
+
+
+int HimSerial::rx_begin(irq_rx_func_t func, void * data)
 {
     if (!initialized.serial) {
         return -1;
     }
     
-    isr.rx_complete_func = func;
-    isr.rx_complete_data = data;
+    irq_callback.rx_func = func;
+    irq_callback.rx_data = data;
 
     regs->ucsrb |= ((1 << RXEN0) | (1 << RXCIE0) );
 
@@ -300,8 +306,8 @@ void HimSerial::rx_end()
 {
     regs->ucsrb &= ~((1 << RXEN0) | (1 << RXCIE0));
 
-    isr.rx_complete_func = 0;
-    isr.rx_complete_data = 0;
+    irq_callback.rx_func = 0;
+    irq_callback.rx_data = 0;
 
     initialized.rx = false;
 }
@@ -318,7 +324,7 @@ int HimSerial::tx_begin()
 {
     int res = -1;
 
-    res = tx_begin(isr_default_data_empty, (void*)this);
+    res = tx_begin(irq_callback_tx_default, (void*)this);
     
     tx_ringbuffer.wr_idx = 0;
     tx_ringbuffer.rd_idx = 0;
@@ -331,20 +337,19 @@ int HimSerial::write(char value)
     int ret = -1;
 
     if (!initialized.tx) {
-        ret = -1;
-    } else {
-        unsigned long timeout = millis() + 50;
-        while (((ret = ringbuffer_free(&tx_ringbuffer)) <= 0) && (millis() < timeout));
-        if (ret > 0) {
-            ret = ringbuffer_put_safe(&tx_ringbuffer, value);
-        }
+        return -1;
     }
 
+    if (ringbuffer_free(&tx_ringbuffer) <= 0) {
+        unsigned long timeout = millis() + 50;
+        while ((ringbuffer_free(&tx_ringbuffer) <= 0) && (millis() < timeout));
+    }
+
+    ret = ringbuffer_put_safe(&tx_ringbuffer, value);
+
     // call interrupt functions manually to trigger the transfer when idle
-    if (ret > 0) {
-        if (regs->ucsra & (1 << UDRE0)) {
-            regs->ucsra |= 1 << UDRE0;
-        }
+    if ((ret > 0) && !tx_irq_is_enabled()) {
+        tx_irq_enable();
     }
 
     return ret;
@@ -362,16 +367,17 @@ int HimSerial::flush(){
     return 0;
 }
 
-void HimSerial::isr_default_data_empty(void* data)
+int HimSerial::irq_callback_tx_default(void* data)
 {
     HimSerial * self = (HimSerial *)data;
 
-    //if (self->regs->ucsra & (1 << UDRE0)) {
-        int value = ringbuffer_get(&self->tx_ringbuffer);
-        if (value >= 0) {
-            self->regs->udr = (uint8_t)value;
-        }
-    //}
+    int value = ringbuffer_get(&self->tx_ringbuffer);
+
+    if (value < 0) {
+        self->tx_irq_disable();
+    }
+
+    return value;
 }
 
 #else
@@ -380,7 +386,7 @@ int HimSerial::tx_begin()   {return -1}
 int HimSerial::write()      {return -1}
 int HimSerial::availableforwrite() {return 0}
 int HimSerial::flush()      {return -1}
-void HimSerial::isr_default_data_empty(void* data) {}
+int HimSerial::irq_callback_tx_default(void* data) {}
 
 #endif
 
@@ -396,7 +402,7 @@ int HimSerial::rx_begin()
 {
     int res = -1;
 
-    res = rx_begin(isr_default_rx_complete, (void*)this);
+    res = rx_begin(irq_callback_rx_default, (void*)this);
     
     rx_ringbuffer.wr_idx = 0;
     rx_ringbuffer.rd_idx = 0;
@@ -421,12 +427,11 @@ int HimSerial::read()
     return ringbuffer_get_safe(&rx_ringbuffer);
 }
 
-void HimSerial::isr_default_rx_complete(void* data)
+void HimSerial::irq_callback_rx_default(uint8_t value, void* data)
 {
     HimSerial * self = (HimSerial *)data;
 
-    // Just write it to the input buffer
-    int res = ringbuffer_put(&self->rx_ringbuffer, self->regs->udr);
+    int res = ringbuffer_put(&self->rx_ringbuffer, value);
 
     self->rx_overflow_counter += (res<0) ? 1 : 0; 
 }
@@ -437,7 +442,7 @@ int HimSerial::rx_begin()  {return -1}
 int HimSerial::available() {return 0}
 int HimSerial::peek()      {return -1}
 int HimSerial::read()      {return -1}
-void HimSerial::isr_default_rx_complete(void* data) {}
+void HimSerial::irq_callback_rx_default(char value, void* data) {}
 
 #endif
 

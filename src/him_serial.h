@@ -12,14 +12,9 @@
 *       Sven Himstedt
 *
 * LICENSE:
-*       This library is based on HardwareSeial as part of the arduino core sourcecode.
-*
-*       Copyright (c) 2006 Nicholas Zambetti.  All right reserved.
-*
-*       This library is free software; you can redistribute it and/or
-*       modify it under the terms of the GNU Lesser General Public
-*       License as published by the Free Software Foundation; either
-*       version 2.1 of the License, or (at your option) any later version.*       But give credit or you are an asshole.
+*       This library is free software.
+*       You can redistribute it and/or modify it.
+*       But give credit or you are an asshole.
 *
 * START DATE:
 *       2017/11/18
@@ -37,7 +32,6 @@
 #include "him_serial_config.h"
 
 
-// Define config for Serial.begin(baud, config);
 #define HIM_SERIAL_CONFIG_5N1 0x00
 #define HIM_SERIAL_CONFIG_6N1 0x02
 #define HIM_SERIAL_CONFIG_7N1 0x04
@@ -65,10 +59,9 @@
 
 
 
-typedef void (*isr_func_t)(void*);
+typedef void (*irq_rx_func_t)(uint8_t, void*);
+typedef int (*irq_tx_func_t)(void*);
 
-typedef void (*irq_rx_func_t)(char, void*);
-typedef char (*irq_tx_func_t)(void*);
 
 
 struct him_serial_reg_s {
@@ -80,9 +73,8 @@ struct him_serial_reg_s {
     uint8_t udr;       // Offset: 0xC6, Reset: 0x00 - USART I/O Data Register 0
 };
 
-
 struct him_serial_ringbuffer{
-    char * buffer;
+    uint8_t * buffer;
     uint8_t size;
     uint8_t wr_idx;
     uint8_t rd_idx;
@@ -97,10 +89,10 @@ public:
     ~HimSerial();
 
 
-    int init(uint32_t baud = 9600, uint8_t config = HIM_SERIAL_CONFIG_8N1);
+    int init(uint32_t baudrate = 9600, uint8_t config = HIM_SERIAL_CONFIG_8N1);
 
     // RX interface functions
-    int rx_begin(isr_func_t func, void * data);
+    int rx_begin(irq_rx_func_t func, void * data);
     void rx_end();
 
     // default RX interface functions
@@ -109,8 +101,12 @@ public:
     int peek(void);
     int read(void);
 
+    void tx_irq_enable();
+    void tx_irq_disable();
+    bool tx_irq_is_enabled();
+
     // TX interface functions
-    int tx_begin(isr_func_t func, void * data);
+    int tx_begin(irq_tx_func_t func, void * data);
     void tx_end();
 
     // default TX interface functions
@@ -119,42 +115,44 @@ public:
     int flush();
     int write(char);
 
-    // general interrupt functions
-    void _isr_rx_complete();
-    void _isr_data_empty();
 
 public:
 
+    // general interrupt functions
+    void irq_rx_routine();
+    void irq_tx_routine();
+
     // default interrupt functions
-    static void isr_default_rx_complete(void*);
-    static void isr_default_data_empty(void*);
+    static void irq_callback_rx_default(uint8_t value, void* data);
+    static int irq_callback_tx_default(void*);
 
 private:
 
     volatile struct him_serial_reg_s * regs;
 
     struct {
-        isr_func_t rx_complete_func;
-        void * rx_complete_data;
-        isr_func_t data_empty_func;
-        void * data_empty_data;
-    } isr;
+        irq_rx_func_t rx_func;
+        void * rx_data;
+
+        irq_tx_func_t tx_func;
+        void * tx_data;
+    } irq_callback;
 
     struct {
         bool serial;
         bool tx;
         bool rx;
-        uint32_t baud;
+        uint32_t baudrate;
         uint8_t config;
     } initialized;
 
 #if HIM_SERIAL_TX_ENABLE
-    char tx_ringbuffer_buffer[HIM_SERIAL_TX_BUFFER_SIZE];
+    uint8_t tx_ringbuffer_buffer[HIM_SERIAL_TX_BUFFER_SIZE];
     struct him_serial_ringbuffer tx_ringbuffer;
 #endif
 
 #if HIM_SERIAL_RX_ENABLE
-    char rx_ringbuffer_buffer[HIM_SERIAL_RX_BUFFER_SIZE];
+    uint8_t rx_ringbuffer_buffer[HIM_SERIAL_RX_BUFFER_SIZE];
     struct him_serial_ringbuffer rx_ringbuffer;
     uint16_t rx_overflow_counter;
 #endif
@@ -170,6 +168,11 @@ extern HimSerial HimSer;
 #define him_serial_init(baudrate)               HimSer.init(baudrate);
 #define him_serial_init_ex(baudrate,config)     HimSer.init(baudrate,config);
 
+#define him_serial_tx_begin()                   HimSer.tx_begin()
+#define him_serial_tx_end()                     HimSer.tx_end()
+#define him_serial_tx_irq_enable()              HimSer.tx_irq_enable()
+#define him_serial_tx_irq_disable()             HimSer.tx_irq_disable()
+#define him_serial_tx_irq_is_enabled()          HimSer.tx_irq_is_enabled()
 #define him_serial_availableforwrite()          HimSer.availableforwrite()
 #define him_serial_flush()                      HimSer.flush()
 #define him_serial_write(value)                 HimSer.write(value)
@@ -180,6 +183,7 @@ extern HimSerial HimSer;
 #define him_serial_read()                       HimSer.read()
 #define him_serial_peek()                       HimSer.peek()
 
+#define him_serial_tx_begin_custom(func,data)   HimSer.tx_begin(func,data)
 #define him_serial_rx_begin_custom(func,data)   HimSer.rx_begin(func,data)
 
 

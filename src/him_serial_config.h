@@ -12,14 +12,9 @@
 *       Sven Himstedt
 *
 * LICENSE:
-*       This library is based on HardwareSeial as part of the arduino core sourcecode.
-*
-*       Copyright (c) 2006 Nicholas Zambetti.  All right reserved.
-*
-*       This library is free software; you can redistribute it and/or
-*       modify it under the terms of the GNU Lesser General Public
-*       License as published by the Free Software Foundation; either
-*       version 2.1 of the License, or (at your option) any later version.*       But give credit or you are an asshole.
+*       This library is free software.
+*       You can redistribute it and/or modify it.
+*       But give credit or you are an asshole.
 *
 * START DATE:
 *       2017/11/18

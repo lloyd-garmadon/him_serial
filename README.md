@@ -1,2 +1,2 @@
-# him_log
-Arduino Debug Log Routines
+# him_serial
+Arduino Serial UART Interface Routines 
